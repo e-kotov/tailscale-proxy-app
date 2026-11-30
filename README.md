@@ -78,6 +78,14 @@ tailscale-proxy --status
 tailscale-proxy --stop
 ```
 
+`--status` reports an unhealthy daemon if its state is missing or invalid, or
+its recorded local port is not accepting connections. A successful check only
+confirms a local listener; it does not verify proxy or tailnet connectivity.
+Starting the daemon again reports an error in this situation. Verify that the
+PID belongs to the proxy before using `--stop` and starting it again: a stale
+PID file can refer to an unrelated process. Allow a newly started daemon a
+moment to initialize before checking its status.
+
 ## ⚙️ How it Works
 1.  **Selective Routing**: Unlike the standard Tailscale client, this app only routes traffic for applications you explicitly configure to use the proxy (SOCKS5/HTTP).
 2.  **Userspace Networking**: Runs entirely in userspace using `tsnet`. No root/sudo required.

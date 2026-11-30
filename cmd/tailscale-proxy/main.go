@@ -116,9 +116,18 @@ func startDaemon() {
 
 	// Check if already running
 	if raw, err := os.ReadFile(pidFile); err == nil {
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if proc, err := os.FindProcess(pid); err == nil {
-			if err := proc.Signal(syscall.Signal(0)); err == nil {
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err == nil && pid > 0 {
+			proc, err := os.FindProcess(pid)
+			if err == nil && proc.Signal(syscall.Signal(0)) == nil {
+				stateFile, err := proxy.GetStateFilePath(appName)
+				if err == nil {
+					_, err = daemonState(stateFile, pid)
+				}
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "Daemon process (PID %d) is unhealthy: %v. Verify the process, then stop it before restarting.\n", pid, err)
+					os.Exit(1)
+				}
 				fmt.Printf("Daemon already running (PID: %d)\n", pid)
 				os.Exit(0)
 			}
@@ -178,7 +187,7 @@ func stopDaemon() {
 	}
 
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
+	if err != nil || pid <= 0 {
 		fmt.Fprintf(os.Stderr, "Invalid PID file content\n")
 		os.Exit(1)
 	}
@@ -207,6 +216,27 @@ func stopDaemon() {
 	os.Exit(0)
 }
 
+// daemonState checks local listener availability, not end-to-end connectivity.
+func daemonState(path string, pid int) (proxy.ProxyState, error) {
+	var state proxy.ProxyState
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return state, fmt.Errorf("state file unavailable: %w", err)
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return state, fmt.Errorf("invalid state file: %w", err)
+	}
+	if state.PID != pid || state.Port < 1 || state.Port > 65535 {
+		return state, fmt.Errorf("state does not match the daemon PID or has an invalid port")
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(state.Port)), time.Second)
+	if err != nil {
+		return state, fmt.Errorf("proxy listener unavailable: %w", err)
+	}
+	conn.Close()
+	return state, nil
+}
+
 func statusDaemon() {
 	pidFile, err := proxy.GetPidFilePath(appName)
 	if err != nil {
@@ -214,42 +244,43 @@ func statusDaemon() {
 		os.Exit(1)
 	}
 
-	stateFile, _ := proxy.GetStateFilePath(appName)
-
-	if rawState, err := os.ReadFile(stateFile); err == nil {
-		var state proxy.ProxyState
-		if err := json.Unmarshal(rawState, &state); err == nil {
-			if proc, err := os.FindProcess(state.PID); err == nil {
-				if err := proc.Signal(syscall.Signal(0)); err == nil {
-					fmt.Printf("Status:       Running\n")
-					fmt.Printf("PID:          %d\n", state.PID)
-					fmt.Printf("Port:         %d\n", state.Port)
-					if state.ExitNode != "" {
-						fmt.Printf("Exit Node:    %s\n", state.ExitNode)
-					} else {
-						fmt.Printf("Exit Node:    <none> (Local Traffic)\n")
-					}
-					fmt.Printf("Started:      %s\n", state.StartTime.Format(time.RFC822))
-					fmt.Printf("Version:      %s\n", state.Version)
-					os.Exit(0)
-				}
-			}
-		}
-	}
-
-	raw, err := os.ReadFile(pidFile)
+	stateFile, err := proxy.GetStateFilePath(appName)
 	if err != nil {
-		fmt.Println("Status:       Not Running")
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
-
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-	proc, err := os.FindProcess(pid)
-	if err == nil {
-		if err := proc.Signal(syscall.Signal(0)); err == nil {
-			fmt.Printf("Status:       Running (PID: %d)\n", pid)
-			fmt.Println("Details:      State file missing or unreadable.")
-			os.Exit(0)
+	raw, err := os.ReadFile(pidFile)
+	var pid int
+	if err != nil {
+		// Foreground instances have a state file but no daemon PID file.
+		stateRaw, stateErr := os.ReadFile(stateFile)
+		var state proxy.ProxyState
+		if !os.IsNotExist(err) || stateErr != nil || json.Unmarshal(stateRaw, &state) != nil {
+			fmt.Println("Status:       Not Running")
+			os.Exit(1)
+		}
+		pid = state.PID
+	} else {
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+	}
+	if pid > 0 {
+		if proc, err := os.FindProcess(pid); err == nil && proc.Signal(syscall.Signal(0)) == nil {
+			if state, err := daemonState(stateFile, pid); err == nil {
+				fmt.Printf("Status:       Running\n")
+				fmt.Printf("PID:          %d\n", state.PID)
+				fmt.Printf("Port:         %d\n", state.Port)
+				if state.ExitNode != "" {
+					fmt.Printf("Exit Node:    %s\n", state.ExitNode)
+				} else {
+					fmt.Printf("Exit Node:    <none> (Local Traffic)\n")
+				}
+				fmt.Printf("Started:      %s\n", state.StartTime.Format(time.RFC822))
+				fmt.Printf("Version:      %s\n", state.Version)
+				os.Exit(0)
+			} else {
+				fmt.Printf("Status:       Unhealthy (PID: %d)\nDetails:      %v\n", pid, err)
+				os.Exit(1)
+			}
 		}
 	}
 
