@@ -133,7 +133,7 @@ func startDaemon() {
 				}
 				if err != nil {
 					if errors.Is(err, errStatePIDMismatch) {
-						fmt.Fprintf(os.Stderr, "Daemon PID %d has conflicting state: %v. Another instance may have overwritten the state. Inspect both processes; do not forget a live daemon.\n", pid, err)
+						fmt.Fprintf(os.Stderr, "Daemon PID %d has conflicting state: %v. Another instance may have overwritten the state. Inspect both processes; if PID %d is the daemon, stop it with --stop --confirm-stop-pid=%d and restart it. Do not forget a live daemon.\n", pid, err, pid, pid)
 					} else {
 						fmt.Fprintf(os.Stderr, "Daemon process (PID %d) is unhealthy: %v. Verify the process before stopping it, or use --forget-daemon only if it is unrelated.\n", pid, err)
 					}
@@ -204,14 +204,14 @@ func stopDaemon() {
 	}
 	proc, err := os.FindProcess(pid)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v\n", pid, err)
+		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v. Verify the process separately; use --forget-daemon only if the PID is stale or unrelated.\n", pid, err)
 		os.Exit(1)
 	}
 	if err := proc.Signal(syscall.Signal(0)); errors.Is(err, syscall.ESRCH) || errors.Is(err, os.ErrProcessDone) {
-		fmt.Fprintln(os.Stderr, "Stale PID: process no longer exists; use --forget-daemon before restarting.")
+		fmt.Fprintln(os.Stderr, "Stale PID: process no longer exists; use --forget-daemon to remove the PID file.")
 		os.Exit(1)
 	} else if err != nil {
-		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v\n", pid, err)
+		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v. Verify the process separately; use --forget-daemon only if the PID is stale or unrelated.\n", pid, err)
 		os.Exit(1)
 	}
 	if *confirmStopPIDFlag != pid {
