@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -18,12 +19,21 @@ func TestDaemonCommandHelper(t *testing.T) {
 		statusDaemon()
 	case "start":
 		startDaemon()
+	case "stop":
+		stopDaemon()
+	case "forget":
+		forgetDaemon()
+	case "logout":
+		logout()
 	default:
 		return
 	}
 }
 
 func TestDaemonHealthCommands(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("signal 0 is not supported on Windows")
+	}
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", home)
@@ -49,6 +59,8 @@ func TestDaemonHealthCommands(t *testing.T) {
 	}
 	run("status", "Unhealthy", false)
 	run("start", "unhealthy", false)
+	run("stop", "Verify PID", false)
+	run("logout", "Verify PID", false)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -73,6 +85,10 @@ func TestDaemonHealthCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("status", "Running", true) // Foreground proxy, which has no PID file.
+	if err := os.WriteFile(pidPath, []byte("0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("status", "Running", true) // A stale PID must not hide the foreground proxy.
 	if err := os.WriteFile(pidPath, []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -82,5 +98,12 @@ func TestDaemonHealthCommands(t *testing.T) {
 	if err := os.WriteFile(pidPath, []byte("0"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	run("status", "Not Running", false)
+	run("status", "Unhealthy", false) // The foreground PID is still alive, but its listener is closed.
+	if err := os.WriteFile(pidPath, []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("forget", "no process was stopped", true)
+	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
+		t.Fatalf("PID file was not removed: %v", err)
+	}
 }
