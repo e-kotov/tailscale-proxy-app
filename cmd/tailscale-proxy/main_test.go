@@ -78,6 +78,7 @@ func TestDaemonHealthCommands(t *testing.T) {
 	}
 	writeState(os.Getpid() + 1)
 	run("status", "Unhealthy", false)
+	run("start", "Another instance may have overwritten the state", false)
 	writeState(os.Getpid())
 	run("status", "Running", true)
 	run("start", "already running", true)
@@ -106,4 +107,8 @@ func TestDaemonHealthCommands(t *testing.T) {
 	if _, err := os.Stat(pidPath); !os.IsNotExist(err) {
 		t.Fatalf("PID file was not removed: %v", err)
 	}
+	if err := os.WriteFile(pidPath, []byte("2147483647"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run("stop", "Stale PID", false)
 }

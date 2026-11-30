@@ -92,6 +92,10 @@ the daemon. Forgetting never stops a process; first make sure no proxy daemon
 is still running. Allow a newly started daemon a moment to initialize before
 checking its status.
 
+Multiple CLI instances share one state file. A second instance can overwrite
+the daemon's state and cause a PID conflict even after the second instance
+exits. Inspect both processes before recovery; do not forget a live daemon.
+
 ## ⚙️ How it Works
 1.  **Selective Routing**: Unlike the standard Tailscale client, this app only routes traffic for applications you explicitly configure to use the proxy (SOCKS5/HTTP).
 2.  **Userspace Networking**: Runs entirely in userspace using `tsnet`. No root/sudo required.

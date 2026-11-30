@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -131,7 +132,11 @@ func startDaemon() {
 					_, err = daemonState(stateFile, pid)
 				}
 				if err != nil {
-					fmt.Fprintf(os.Stderr, "Daemon process (PID %d) is unhealthy: %v. Verify the process before stopping it, or use --forget-daemon if it is unrelated.\n", pid, err)
+					if errors.Is(err, errStatePIDMismatch) {
+						fmt.Fprintf(os.Stderr, "Daemon PID %d has conflicting state: %v. Another instance may have overwritten the state. Inspect both processes; do not forget a live daemon.\n", pid, err)
+					} else {
+						fmt.Fprintf(os.Stderr, "Daemon process (PID %d) is unhealthy: %v. Verify the process before stopping it, or use --forget-daemon only if it is unrelated.\n", pid, err)
+					}
 					os.Exit(1)
 				}
 				fmt.Printf("Daemon already running (PID: %d)\n", pid)
@@ -197,16 +202,21 @@ func stopDaemon() {
 		fmt.Fprintf(os.Stderr, "Invalid PID file content\n")
 		os.Exit(1)
 	}
+	proc, err := os.FindProcess(pid)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v\n", pid, err)
+		os.Exit(1)
+	}
+	if err := proc.Signal(syscall.Signal(0)); errors.Is(err, syscall.ESRCH) || errors.Is(err, os.ErrProcessDone) {
+		fmt.Fprintln(os.Stderr, "Stale PID: process no longer exists; use --forget-daemon before restarting.")
+		os.Exit(1)
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v\n", pid, err)
+		os.Exit(1)
+	}
 	if *confirmStopPIDFlag != pid {
 		fmt.Fprintf(os.Stderr, "Verify PID %d belongs to the daemon, then use --stop --confirm-stop-pid=%d, or use --forget-daemon if it is unrelated.\n", pid, pid)
 		os.Exit(1)
-	}
-
-	proc, err := os.FindProcess(pid)
-	if err != nil {
-		fmt.Println("Process not found.")
-		os.Remove(pidFile)
-		os.Exit(0)
 	}
 
 	if err := proc.Signal(syscall.SIGTERM); err != nil {
@@ -240,6 +250,8 @@ func forgetDaemon() {
 }
 
 // daemonState checks local listener availability, not end-to-end connectivity.
+var errStatePIDMismatch = errors.New("state PID differs from daemon PID")
+
 func daemonState(path string, pid int) (proxy.ProxyState, error) {
 	var state proxy.ProxyState
 	raw, err := os.ReadFile(path)
@@ -249,8 +261,11 @@ func daemonState(path string, pid int) (proxy.ProxyState, error) {
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return state, fmt.Errorf("invalid state file: %w", err)
 	}
-	if state.PID != pid || state.Port < 1 || state.Port > 65535 {
-		return state, fmt.Errorf("state does not match the daemon PID or has an invalid port")
+	if state.PID != pid {
+		return state, fmt.Errorf("%w (state PID %d)", errStatePIDMismatch, state.PID)
+	}
+	if state.Port < 1 || state.Port > 65535 {
+		return state, fmt.Errorf("state has an invalid port")
 	}
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(state.Port)), time.Second)
 	if err != nil {
@@ -539,7 +554,13 @@ func runProxyMode(port int, logFile string, quiet bool) {
 		if prefs, err := h.LoadPrefs(); err == nil {
 			state.ExitNode = prefs.ExitNodeIP
 		}
-		proxy.WriteStateFile(appName, state)
+		if err := proxy.WriteStateFile(appName, state); err != nil {
+			if logFile != "" && !quiet {
+				log.Printf("Failed to write proxy state: %v", err)
+			} else {
+				fmt.Fprintf(os.Stderr, "Failed to write proxy state: %v\n", err)
+			}
+		}
 
 		h.Send(&proxy.Reply{ProcRunning: &proxy.ProcRunningResult{
 			Port: actualPort,
