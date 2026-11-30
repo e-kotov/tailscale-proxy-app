@@ -1,3 +1,10 @@
+# Unreleased
+
+- **Breaking:** `--stop` and `--logout` require `--confirm-stop-pid` before
+  signalling a live recorded PID. Verify the process first; PID files can be stale.
+- Report missing state or an unavailable local listener as unhealthy. Use
+  `--forget-daemon` to remove a stale PID file without signalling a process.
+
 # Release v0.1.2 - Dependency Refresh
 
 _Released 2026-08-25_

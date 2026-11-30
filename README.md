@@ -75,8 +75,28 @@ tailscale-proxy
 ```bash
 tailscale-proxy --daemon --port=1080
 tailscale-proxy --status
-tailscale-proxy --stop
+tailscale-proxy --stop --confirm-stop-pid=<verified-pid>
 ```
+
+`--status` reports an unhealthy daemon if its state is missing or invalid, or
+its recorded local port is not accepting connections. A successful check only
+confirms a local listener; it does not verify proxy or tailnet connectivity.
+Starting the daemon again reports an error in this situation. PID files can
+outlive the process and their PID can be reused. Check the process identity
+with your operating system's process viewer before stopping it. `--stop` now
+requires the verified PID using `--confirm-stop-pid`; `--logout` requires it
+too if the recorded process is alive. This is a change from earlier versions.
+If the PID belongs to an unrelated process, run
+`tailscale-proxy --forget-daemon` to remove only the PID file and then start
+the daemon. Forgetting never stops a process; first make sure no proxy daemon
+is still running. Allow a newly started daemon a moment to initialize before
+checking its status.
+
+Multiple CLI instances share one state file. A second instance can overwrite
+the daemon's state and cause a PID conflict even after the second instance
+exits. Inspect both processes before recovery. If the recorded daemon PID is
+still the daemon, stop it with `--stop --confirm-stop-pid=<verified-pid>` and
+start it again. Do not forget a live daemon.
 
 ## ⚙️ How it Works
 1.  **Selective Routing**: Unlike the standard Tailscale client, this app only routes traffic for applications you explicitly configure to use the proxy (SOCKS5/HTTP).

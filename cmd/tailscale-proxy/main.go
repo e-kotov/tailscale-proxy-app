@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -34,22 +35,24 @@ const (
 
 var (
 	// CLI Flags
-	versionFlag   = flag.Bool("version", false, "display version information")
-	proxyFlag     = flag.Bool("proxy", false, "run in CLI proxy mode")
-	verboseFlag   = flag.Bool("verbose", false, "log to stderr in proxy mode")
-	exitNodeFlag  = flag.String("exit-node", "", "exit node name or IP to use")
-	portFlag      = flag.Int("port", 57320, "local port to listen on")
-	logFileFlag   = flag.String("log-file", "", "path to log file")
-	quietFlag     = flag.Bool("quiet", false, "silence all non-error output")
-	daemonFlag    = flag.Bool("daemon", false, "run in background")
-	stopFlag      = flag.Bool("stop", false, "stop the running daemon")
-	statusFlag    = flag.Bool("status", false, "check if the daemon is running")
-	hostnameFlag  = flag.String("hostname", "tailscale-proxy", "hostname to use for the tailscale node")
-	pprofPortFlag = flag.Int("pprof-port", 0, "port for pprof debugging server (0 to disable)")
-	authKeyFlag   = flag.String("auth-key", "", "tailscale auth key to use for login")
-	logoutFlag    = flag.Bool("logout", false, "logout and remove state data")
-	installFlag   = flag.String("install", "", "register the browser extension; string is 'C' (Chrome) or 'F' (Firefox) followed by extension ID")
-	uninstallFlag = flag.Bool("uninstall", false, "unregister the browser extension")
+	versionFlag        = flag.Bool("version", false, "display version information")
+	proxyFlag          = flag.Bool("proxy", false, "run in CLI proxy mode")
+	verboseFlag        = flag.Bool("verbose", false, "log to stderr in proxy mode")
+	exitNodeFlag       = flag.String("exit-node", "", "exit node name or IP to use")
+	portFlag           = flag.Int("port", 57320, "local port to listen on")
+	logFileFlag        = flag.String("log-file", "", "path to log file")
+	quietFlag          = flag.Bool("quiet", false, "silence all non-error output")
+	daemonFlag         = flag.Bool("daemon", false, "run in background")
+	stopFlag           = flag.Bool("stop", false, "stop the running daemon")
+	confirmStopPIDFlag = flag.Int("confirm-stop-pid", 0, "confirm the daemon PID after verifying the process")
+	forgetDaemonFlag   = flag.Bool("forget-daemon", false, "forget the daemon PID without stopping any process")
+	statusFlag         = flag.Bool("status", false, "check if the daemon is running")
+	hostnameFlag       = flag.String("hostname", "tailscale-proxy", "hostname to use for the tailscale node")
+	pprofPortFlag      = flag.Int("pprof-port", 0, "port for pprof debugging server (0 to disable)")
+	authKeyFlag        = flag.String("auth-key", "", "tailscale auth key to use for login")
+	logoutFlag         = flag.Bool("logout", false, "logout and remove state data")
+	installFlag        = flag.String("install", "", "register the browser extension; string is 'C' (Chrome) or 'F' (Firefox) followed by extension ID")
+	uninstallFlag      = flag.Bool("uninstall", false, "unregister the browser extension")
 )
 
 func main() {
@@ -62,6 +65,10 @@ func main() {
 
 	if *stopFlag {
 		stopDaemon()
+		return
+	}
+	if *forgetDaemonFlag {
+		forgetDaemon()
 		return
 	}
 
@@ -116,9 +123,22 @@ func startDaemon() {
 
 	// Check if already running
 	if raw, err := os.ReadFile(pidFile); err == nil {
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if proc, err := os.FindProcess(pid); err == nil {
-			if err := proc.Signal(syscall.Signal(0)); err == nil {
+		pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if err == nil && pid > 0 {
+			proc, err := os.FindProcess(pid)
+			if err == nil && proc.Signal(syscall.Signal(0)) == nil {
+				stateFile, err := proxy.GetStateFilePath(appName)
+				if err == nil {
+					_, err = daemonState(stateFile, pid)
+				}
+				if err != nil {
+					if errors.Is(err, errStatePIDMismatch) {
+						fmt.Fprintf(os.Stderr, "Daemon PID %d has conflicting state: %v. Another instance may have overwritten the state. Inspect both processes; if PID %d is the daemon, stop it with --stop --confirm-stop-pid=%d and restart it. Do not forget a live daemon.\n", pid, err, pid, pid)
+					} else {
+						fmt.Fprintf(os.Stderr, "Daemon process (PID %d) is unhealthy: %v. Verify the process before stopping it, or use --forget-daemon only if it is unrelated.\n", pid, err)
+					}
+					os.Exit(1)
+				}
 				fmt.Printf("Daemon already running (PID: %d)\n", pid)
 				os.Exit(0)
 			}
@@ -178,16 +198,25 @@ func stopDaemon() {
 	}
 
 	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
+	if err != nil || pid <= 0 {
 		fmt.Fprintf(os.Stderr, "Invalid PID file content\n")
 		os.Exit(1)
 	}
-
 	proc, err := os.FindProcess(pid)
 	if err != nil {
-		fmt.Println("Process not found.")
-		os.Remove(pidFile)
-		os.Exit(0)
+		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v. Verify the process separately; use --forget-daemon only if the PID is stale or unrelated.\n", pid, err)
+		os.Exit(1)
+	}
+	if err := proc.Signal(syscall.Signal(0)); errors.Is(err, syscall.ESRCH) || errors.Is(err, os.ErrProcessDone) {
+		fmt.Fprintln(os.Stderr, "Stale PID: process no longer exists; use --forget-daemon to remove the PID file.")
+		os.Exit(1)
+	} else if err != nil {
+		fmt.Fprintf(os.Stderr, "Cannot inspect PID %d: %v. Verify the process separately; use --forget-daemon only if the PID is stale or unrelated.\n", pid, err)
+		os.Exit(1)
+	}
+	if *confirmStopPIDFlag != pid {
+		fmt.Fprintf(os.Stderr, "Verify PID %d belongs to the daemon, then use --stop --confirm-stop-pid=%d, or use --forget-daemon if it is unrelated.\n", pid, pid)
+		os.Exit(1)
 	}
 
 	if err := proc.Signal(syscall.SIGTERM); err != nil {
@@ -207,6 +236,45 @@ func stopDaemon() {
 	os.Exit(0)
 }
 
+// forgetDaemon removes only the bookkeeping file; it never signals a process.
+func forgetDaemon() {
+	pidFile, err := proxy.GetPidFilePath(appName)
+	if err == nil {
+		err = os.Remove(pidFile)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintf(os.Stderr, "Cannot forget daemon: %v\n", err)
+		os.Exit(1)
+	}
+	fmt.Println("Daemon PID forgotten; no process was stopped.")
+}
+
+// daemonState checks local listener availability, not end-to-end connectivity.
+var errStatePIDMismatch = errors.New("state PID differs from daemon PID")
+
+func daemonState(path string, pid int) (proxy.ProxyState, error) {
+	var state proxy.ProxyState
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return state, fmt.Errorf("state file unavailable: %w", err)
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		return state, fmt.Errorf("invalid state file: %w", err)
+	}
+	if state.PID != pid {
+		return state, fmt.Errorf("%w (state PID %d)", errStatePIDMismatch, state.PID)
+	}
+	if state.Port < 1 || state.Port > 65535 {
+		return state, fmt.Errorf("state has an invalid port")
+	}
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(state.Port)), time.Second)
+	if err != nil {
+		return state, fmt.Errorf("proxy listener unavailable: %w", err)
+	}
+	conn.Close()
+	return state, nil
+}
+
 func statusDaemon() {
 	pidFile, err := proxy.GetPidFilePath(appName)
 	if err != nil {
@@ -214,46 +282,64 @@ func statusDaemon() {
 		os.Exit(1)
 	}
 
-	stateFile, _ := proxy.GetStateFilePath(appName)
-
-	if rawState, err := os.ReadFile(stateFile); err == nil {
+	stateFile, err := proxy.GetStateFilePath(appName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	raw, err := os.ReadFile(pidFile)
+	pidFileExists := err == nil
+	var pid int
+	if err != nil {
+		// Foreground instances have a state file but no daemon PID file.
+		stateRaw, stateErr := os.ReadFile(stateFile)
 		var state proxy.ProxyState
-		if err := json.Unmarshal(rawState, &state); err == nil {
-			if proc, err := os.FindProcess(state.PID); err == nil {
-				if err := proc.Signal(syscall.Signal(0)); err == nil {
-					fmt.Printf("Status:       Running\n")
-					fmt.Printf("PID:          %d\n", state.PID)
-					fmt.Printf("Port:         %d\n", state.Port)
-					if state.ExitNode != "" {
-						fmt.Printf("Exit Node:    %s\n", state.ExitNode)
-					} else {
-						fmt.Printf("Exit Node:    <none> (Local Traffic)\n")
-					}
-					fmt.Printf("Started:      %s\n", state.StartTime.Format(time.RFC822))
-					fmt.Printf("Version:      %s\n", state.Version)
-					os.Exit(0)
+		if !os.IsNotExist(err) {
+			fmt.Fprintf(os.Stderr, "Error reading PID file: %v\n", err)
+			os.Exit(1)
+		}
+		if stateErr != nil || json.Unmarshal(stateRaw, &state) != nil {
+			fmt.Println("Status:       Not Running")
+			os.Exit(1)
+		}
+		pid = state.PID
+	} else {
+		pid, _ = strconv.Atoi(strings.TrimSpace(string(raw)))
+		proc, processErr := os.FindProcess(pid)
+		if pid <= 0 || processErr != nil || proc.Signal(syscall.Signal(0)) != nil {
+			var state proxy.ProxyState
+			stateRaw, stateErr := os.ReadFile(stateFile)
+			if stateErr == nil && json.Unmarshal(stateRaw, &state) == nil {
+				pid = state.PID
+			}
+		}
+	}
+	if pid > 0 {
+		if proc, err := os.FindProcess(pid); err == nil && proc.Signal(syscall.Signal(0)) == nil {
+			if state, err := daemonState(stateFile, pid); err == nil {
+				fmt.Printf("Status:       Running\n")
+				fmt.Printf("PID:          %d\n", state.PID)
+				fmt.Printf("Port:         %d\n", state.Port)
+				if state.ExitNode != "" {
+					fmt.Printf("Exit Node:    %s\n", state.ExitNode)
+				} else {
+					fmt.Printf("Exit Node:    <none> (Local Traffic)\n")
 				}
+				fmt.Printf("Started:      %s\n", state.StartTime.Format(time.RFC822))
+				fmt.Printf("Version:      %s\n", state.Version)
+				os.Exit(0)
+			} else {
+				fmt.Printf("Status:       Unhealthy (PID: %d)\nDetails:      %v\n", pid, err)
+				os.Exit(1)
 			}
 		}
 	}
 
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
+	if pidFileExists {
+		fmt.Println("Status:       Not Running (Stale PID found)")
+	} else {
 		fmt.Println("Status:       Not Running")
-		os.Exit(1)
 	}
-
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-	proc, err := os.FindProcess(pid)
-	if err == nil {
-		if err := proc.Signal(syscall.Signal(0)); err == nil {
-			fmt.Printf("Status:       Running (PID: %d)\n", pid)
-			fmt.Println("Details:      State file missing or unreadable.")
-			os.Exit(0)
-		}
-	}
-
-	fmt.Println("Status:       Not Running (Stale PID found)")
 	os.Exit(1)
 }
 
@@ -262,9 +348,20 @@ func logout() {
 
 	// Try to stop the daemon first
 	if raw, err := os.ReadFile(pidFile); err == nil {
-		pid, _ := strconv.Atoi(strings.TrimSpace(string(raw)))
-		if proc, err := os.FindProcess(pid); err == nil {
-			proc.Signal(syscall.SIGTERM)
+		pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw)))
+		if parseErr != nil || pid <= 0 {
+			fmt.Fprintln(os.Stderr, "Invalid PID file content; verify the process and use --forget-daemon before logging out.")
+			os.Exit(1)
+		}
+		if proc, err := os.FindProcess(pid); err == nil && proc.Signal(syscall.Signal(0)) == nil {
+			if *confirmStopPIDFlag != pid {
+				fmt.Fprintf(os.Stderr, "Verify PID %d belongs to the daemon, then use --logout --confirm-stop-pid=%d, or use --forget-daemon if it is unrelated.\n", pid, pid)
+				os.Exit(1)
+			}
+			if err := proc.Signal(syscall.SIGTERM); err != nil {
+				fmt.Fprintf(os.Stderr, "Failed to stop process (PID %d): %v\n", pid, err)
+				os.Exit(1)
+			}
 			time.Sleep(1 * time.Second)
 		}
 		os.Remove(pidFile)
@@ -457,7 +554,13 @@ func runProxyMode(port int, logFile string, quiet bool) {
 		if prefs, err := h.LoadPrefs(); err == nil {
 			state.ExitNode = prefs.ExitNodeIP
 		}
-		proxy.WriteStateFile(appName, state)
+		if err := proxy.WriteStateFile(appName, state); err != nil {
+			if logFile != "" && !quiet {
+				log.Printf("Failed to write proxy state: %v", err)
+			} else {
+				fmt.Fprintf(os.Stderr, "Failed to write proxy state: %v\n", err)
+			}
+		}
 
 		h.Send(&proxy.Reply{ProcRunning: &proxy.ProcRunningResult{
 			Port: actualPort,
