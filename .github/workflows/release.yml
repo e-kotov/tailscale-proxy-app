@@ -13,7 +13,7 @@ jobs:
     name: Release CLI (all platforms) + GUI (Linux & Windows)
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/goreleaser/goreleaser-cross:v1.24
+      image: ghcr.io/goreleaser/goreleaser-cross:v1.27.3-4
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,7 +26,8 @@ jobs:
       - name: Install X11 and OpenGL development dependencies
         run: |
           dpkg --add-architecture arm64
-          sed -i 's/\[arch=amd64\]/[arch=amd64,arm64]/g' /etc/apt/sources.list
+          [ -f /etc/apt/sources.list ] && sed -i 's/\[arch=amd64\]/[arch=amd64,arm64]/g' /etc/apt/sources.list || true
+          [ -f /etc/apt/sources.list.d/debian.sources ] && sed -i 's/Architectures: amd64$/Architectures: amd64 arm64/g' /etc/apt/sources.list.d/debian.sources || true
           apt-get update
           apt-get install -y pkg-config libx11-dev libgl-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxxf86vm-dev
           apt-get install -y libx11-dev:arm64 libgl-dev:arm64 libxcursor-dev:arm64 libxrandr-dev:arm64 libxinerama-dev:arm64 libxi-dev:arm64 libxxf86vm-dev:arm64
