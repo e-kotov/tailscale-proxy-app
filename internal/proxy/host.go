@@ -28,7 +28,6 @@ import (
 	"tailscale.com/net/socks5"
 	"tailscale.com/tsnet"
 	"tailscale.com/types/logger"
-	"tailscale.com/types/netmap"
 )
 
 // Cmd represents a command from the client (browser extension, GUI, or CLI).
@@ -123,7 +122,7 @@ type Host struct {
 
 	mu              sync.Mutex
 	watchDead       bool
-	lastNetmap      *netmap.NetworkMap
+	lastTailnet     string
 	lastState       ipn.State
 	lastBrowseToURL string
 	ctx             context.Context
@@ -420,11 +419,11 @@ func (h *Host) handleInit(msg *Request) (ret error) {
 		return fmt.Errorf("getting local client: %w", err)
 	}
 
-	wc, err := lc.WatchIPNBus(h.ctx, ipn.NotifyInitialState|ipn.NotifyRateLimit)
+	wc, err := lc.WatchIPNBus(h.ctx, ipn.NotifyInitialState|ipn.NotifyInitialStatus)
 	if err != nil {
 		return fmt.Errorf("watching IPN bus: %w", err)
 	}
-	go h.watchIPNBus(wc)
+	go h.watchIPNBus(wc, lc)
 
 	h.ws, err = web.NewServer(web.ServerOpts{
 		Mode:        web.LoginServerMode,
@@ -459,31 +458,30 @@ func (h *Host) handleInit(msg *Request) (ret error) {
 	return nil
 }
 
-func (h *Host) watchIPNBus(wc *tailscale.IPNBusWatcher) {
+func (h *Host) watchIPNBus(wc *tailscale.IPNBusWatcher, lc *tailscale.LocalClient) {
 	h.mu.Lock()
 	h.watchDead = false
 	h.mu.Unlock()
 
-	for h.updateFromWatcher(wc) {
+	for h.updateFromWatcher(wc, lc) {
 	}
 }
 
-func (h *Host) updateFromWatcher(wc *tailscale.IPNBusWatcher) bool {
+func (h *Host) updateFromWatcher(wc *tailscale.IPNBusWatcher, lc *tailscale.LocalClient) bool {
 	n, err := wc.Next()
 
 	defer h.SendStatus()
 
 	h.mu.Lock()
-	defer h.mu.Unlock()
-
 	if err != nil {
 		log.Printf("watchIPNBus: %v", err)
 		h.watchDead = true
+		h.mu.Unlock()
 		return false
 	}
 
-	if n.NetMap != nil {
-		h.lastNetmap = n.NetMap
+	if n.InitialStatus != nil && n.InitialStatus.CurrentTailnet != nil {
+		h.lastTailnet = n.InitialStatus.CurrentTailnet.Name
 	}
 	if n.State != nil {
 		h.lastState = *n.State
@@ -491,6 +489,19 @@ func (h *Host) updateFromWatcher(wc *tailscale.IPNBusWatcher) bool {
 
 	if n.BrowseToURL != nil {
 		h.lastBrowseToURL = *n.BrowseToURL
+	}
+	needTailnet := h.lastState == ipn.Running && h.lastTailnet == ""
+	h.mu.Unlock()
+
+	if needTailnet && lc != nil {
+		ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
+		st, err := lc.StatusWithoutPeers(ctx)
+		cancel()
+		if err == nil && st != nil && st.CurrentTailnet != nil {
+			h.mu.Lock()
+			h.lastTailnet = st.CurrentTailnet.Name
+			h.mu.Unlock()
+		}
 	}
 	return true
 }
@@ -669,9 +680,7 @@ func (h *Host) SendStatus() {
 	h.mu.Lock()
 	st.Running = h.lastState == ipn.Running
 	st.State = h.lastState.String()
-	if nm := h.lastNetmap; nm != nil {
-		st.Tailnet = nm.Domain
-	}
+	st.Tailnet = h.lastTailnet
 	if h.lastState == ipn.NeedsLogin {
 		st.NeedsLogin = true
 		st.BrowseToURL = h.lastBrowseToURL

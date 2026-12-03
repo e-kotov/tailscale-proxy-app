@@ -103,14 +103,15 @@ func TestCLICommands(t *testing.T) {
 	b2, _ := json.Marshal(cmdStatus)
 	writeMsg(cliW, b2)
 
-	// Read Responses until we get Status
+	// Read Responses until we get both ProcRunning and Status
 	timeout := time.After(2 * time.Second)
 	var statusReply *Status
+	var gotProcRunning bool
 
 	for {
 		select {
 		case <-timeout:
-			t.Fatal("Timeout waiting for Status reply")
+			t.Fatal("Timeout waiting for ProcRunning and Status replies")
 		default:
 			lenBuf := make([]byte, 4)
 			_, err := io.ReadFull(cliR, lenBuf)
@@ -128,8 +129,13 @@ func TestCLICommands(t *testing.T) {
 				continue
 			}
 
+			if rep.ProcRunning != nil {
+				gotProcRunning = true
+			}
 			if rep.Status != nil {
 				statusReply = rep.Status
+			}
+			if statusReply != nil && gotProcRunning {
 				goto Done
 			}
 		}
@@ -147,4 +153,9 @@ Done:
 	cliW.Close()
 	cliR.Close()
 	wg.Wait()
+	h.mu.Lock()
+	if h.ln != nil {
+		h.ln.Close()
+	}
+	h.mu.Unlock()
 }

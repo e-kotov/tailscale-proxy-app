@@ -1,9 +1,20 @@
-# Unreleased
+# Release v0.1.3 - Post-Quantum Tailscale & Daemon Health
+
+_Released 2026-12-03_
+
+## 🔄 Dependencies & Security
+
+- Bump `tailscale.com` from `v1.102.3` to `v1.106.3`, enabling ML-KEM-768 (`Noise IKhfs`) post-quantum WireGuard handshakes between supported peers.
+- Update `go` directive to `1.27.4` in `go.mod` and migrate IPN bus watching from removed `Notify.NetMap`/`NotifyRateLimit` to `NotifyInitialStatus` / `StatusWithoutPeers`.
+
+## 🛠️ CLI Daemon Health
 
 - **Breaking:** `--stop` and `--logout` require `--confirm-stop-pid` before
   signalling a live recorded PID. Verify the process first; PID files can be stale.
 - Report missing state or an unavailable local listener as unhealthy. Use
   `--forget-daemon` to remove a stale PID file without signalling a process.
+
+---
 
 # Release v0.1.2 - Dependency Refresh
 
